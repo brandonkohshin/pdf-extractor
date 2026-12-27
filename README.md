@@ -4,18 +4,22 @@ A simple web app that reads messy PDF invoices and receipts and turns them into 
 
 Upload one or more PDFs, and the app will:
 
-1. **Extract** the vendor name, date, invoice number, currency, line items, tax, and total amount using Claude (Anthropic's AI model).
+1. **Extract** the vendor name, date, invoice number, currency, line items, tax, and total amount using AI. You choose the provider in the sidebar:
+   - **Gemini (Free Tier)**, Google's model and the default. A free API key is enough.
+   - **Claude**, Anthropic's model (paid API).
 2. **Check the math**: it adds up the line items (plus tax and fees, minus discounts) and flags any invoice where that doesn't match the printed total.
 3. **Export** everything to an `.xlsx` file, with mismatched invoices highlighted in red.
 
-Scanned, photographed, skewed, or handwritten PDFs are fine. Claude reads the page images as well as the text.
+Scanned, photographed, skewed, or handwritten PDFs are fine. Both models read the page images as well as the text.
 
 ---
 
 ## What you need
 
 - **Python 3.10 or newer**: check with `python --version` (or `python3 --version` on macOS/Linux).
-- **An Anthropic API key**: create one at <https://console.anthropic.com/settings/keys>. API usage is billed to your Anthropic account (see [pricing](https://www.anthropic.com/pricing#api)).
+- **An API key** for at least one provider:
+  - **Gemini (free):** create a key at <https://aistudio.google.com/apikey>. The free tier has per-minute and daily request limits.
+  - **Claude (paid):** create a key at <https://console.anthropic.com/settings/keys>. Usage is billed to your Anthropic account (see [pricing](https://www.anthropic.com/pricing#api)).
 
 ---
 
@@ -65,7 +69,7 @@ You'll know it worked when you see `(.venv)` at the start of your terminal promp
 pip install -r requirements.txt
 ```
 
-### 4. Add your API key
+### 4. Add your API key(s)
 
 Copy the example settings file to a new file called `.env`:
 
@@ -81,15 +85,20 @@ cp .env.example .env
 copy .env.example .env
 ```
 
-Open `.env` in any text editor and replace `your-api-key-here` with your real key:
+Open `.env` in any text editor and fill in the key for the provider you'll use (you don't need both):
 
 ```
+GEMINI_API_KEY=AIza...
+GEMINI_MODEL=gemini-3.8-flash
+
 ANTHROPIC_API_KEY=sk-ant-...
 ```
 
+`GEMINI_MODEL` picks the Gemini model and defaults to `gemini-3.8-flash`. If you hit the free tier's daily limit, change it to `gemini-3.5-flash-lite`, which has higher free limits, and restart the app.
+
 > 🔒 `.env` is listed in `.gitignore`, so your key won't be committed to Git. Never share this file.
 >
-> If you skip this step, the app lets you paste your key into the sidebar instead.
+> If you skip this step, the app lets you paste a key into the sidebar instead.
 
 ### 5. Start the app
 
@@ -105,12 +114,15 @@ To stop the app, go back to the terminal and press **Ctrl + C**.
 
 ## Using the app
 
-1. Drag one or more PDF files into the upload box (or click **Browse files**).
-2. Click **Extract data from N new file(s)**. Each file takes a few seconds to a minute.
-3. Review the results:
+1. Pick an **AI provider** in the sidebar: **Gemini (Free Tier)** (the default) or **Claude**.
+2. Drag one or more PDF files into the upload box (or click **Browse files**).
+3. Click **Extract data from N new file(s) with ...**. Each file takes a few seconds to a minute.
+4. Review the results:
    - **Summary table**: one row per file. Red rows are mismatches or errors; yellow rows had no total.
    - **Details**: click a file to see its line items and an explanation of any mismatch.
-4. Click **Download results as Excel (.xlsx)**.
+5. Click **Download results as Excel (.xlsx)**.
+
+Results are remembered for each provider. To compare the two models, switch the dropdown and extract the same files again.
 
 The Excel file has two sheets:
 
@@ -132,7 +144,7 @@ expected total = sum of line items + tax + shipping/fees − discount
 | **NO TOTAL** | No total amount could be found on the document. |
 | **ERROR** | The file couldn't be processed (for example: corrupted, password-protected, or an API problem). The message explains why. |
 
-Claude is told to copy numbers exactly as printed and never "fix" them to make the totals match, so a mismatch really means the document itself doesn't add up (or a number was unreadable; see the **Notes** column).
+The AI is told to copy numbers exactly as printed and never "fix" them to make the totals match, so a mismatch really means the document itself doesn't add up (or a number was unreadable; see the **Notes** column).
 
 ---
 
@@ -141,16 +153,16 @@ Claude is told to copy numbers exactly as printed and never "fix" them to make t
 ```
 pdf-extractor/
 ├── app.py              # The Streamlit web page (upload, results, download)
-├── extractor.py        # Sends each PDF to Claude and checks the totals
+├── extractor.py        # Sends each PDF to Gemini or Claude and checks the totals
 ├── excel_export.py     # Builds the formatted .xlsx file
 ├── requirements.txt    # Python packages to install
-├── .env.example        # Template for your API key (copy to .env)
+├── .env.example        # Template for your API keys and Gemini model (copy to .env)
 └── README.md
 ```
 
-**Want to change what gets extracted?** Edit the `Invoice` and `LineItem` classes in `extractor.py`. Add a field (for example `due_date: Optional[str]`) and Claude will start filling it in. Then add a matching column in `app.py`.
+**Want to change what gets extracted?** Edit the `Invoice` and `LineItem` classes in `extractor.py`. Add a field (for example `due_date: Optional[str]`) and both models will start filling it in. Then add a matching column in `app.py`.
 
-**Want to change the model?** Change `MODEL` at the top of `extractor.py`. The default is `claude-opus-5-5`.
+**Want to change the model?** For Gemini, set `GEMINI_MODEL` in `.env`. For Claude, change `CLAUDE_MODEL` at the top of `extractor.py` (default `claude-opus-5-5`).
 
 ---
 
@@ -159,14 +171,16 @@ pdf-extractor/
 | Problem | Fix |
 |---|---|
 | `streamlit: command not found` | Your virtual environment isn't active. Run the `activate` command from step 2 again, or use `python -m streamlit run app.py`. |
-| "Your Anthropic API key was rejected" | Check the key in `.env`: no quotes, no spaces, and the full key. Restart the app after editing `.env`. |
-| "Rate limit reached" | Wait a minute, or upload fewer files at a time. |
-| "This PDF is too large" | The limit is about 24 MB per file. Compress the PDF or split it into smaller files. |
+| "Your Gemini/Anthropic API key was rejected" | Check the key in `.env`: no quotes, no spaces, and the full key. Restart the app after editing `.env`. |
+| "Gemini rate limit reached" | The free tier has per-minute and daily limits. Wait a minute, upload fewer files at once, or set `GEMINI_MODEL=gemini-3.5-flash-lite` in `.env` and restart. |
+| "Gemini model ... was not found" | Check the spelling of `GEMINI_MODEL` in `.env`, or delete that line to use the default. |
+| "Rate limit reached" (Claude) | Wait a minute, or upload fewer files at a time. |
+| "This PDF is too large" | The limit is about 14 MB per file for Gemini and 24 MB for Claude. Compress the PDF or split it into smaller files. |
 | A file shows **ERROR** but others work | The PDF may be password-protected or damaged. Try re-saving or re-scanning it. |
-| Results look wrong for one invoice | Open the **Details** for that file and read Claude's **Notes**. They usually point to smudged or cut-off text. |
+| Results look wrong for one invoice | Open the **Details** for that file and read the AI's **Notes**. They usually point to smudged or cut-off text. You can also try the other provider. |
 
 ---
 
 ## Privacy note
 
-The PDFs you upload are sent to Anthropic's API for processing. Nothing is saved to disk by this app; results live only in your browser session until you close it or click **Clear results**.
+The PDFs you upload are sent to the provider you pick (Google or Anthropic) for processing. On Gemini's free tier, Google may use your inputs to improve its products. Use Claude, or a paid Gemini key, for confidential documents. Nothing is saved to disk by this app; results live only in your browser session until you close it or click **Clear results**.
