@@ -10,40 +10,59 @@ import hashlib
 import os
 from datetime import datetime
 
-import anthropic
 import pandas as pd
 import streamlit as st
 from dotenv import load_dotenv
 
 from excel_export import build_excel
-from extractor import ExtractionError, check_totals, extract_invoice
+from extractor import (
+    PROVIDER_CLAUDE,
+    PROVIDER_GEMINI,
+    PROVIDERS,
+    ExtractionError,
+    check_totals,
+    extract_invoice,
+    model_name,
+)
 
-# Read ANTHROPIC_API_KEY (and anything else) from the .env file, if there is one.
+# Read GEMINI_API_KEY, ANTHROPIC_API_KEY and GEMINI_MODEL from the .env file, if there is one.
 load_dotenv()
+
+# Which .env variable holds the key for each provider, and the placeholder
+# value from .env.example (treated the same as "no key").
+KEY_SETTINGS = {
+    PROVIDER_GEMINI: ("GEMINI_API_KEY", "your-gemini-api-key-here", "Google AI Studio"),
+    PROVIDER_CLAUDE: ("ANTHROPIC_API_KEY", "your-anthropic-api-key-here", "Anthropic"),
+}
 
 st.set_page_config(page_title="Invoice & Receipt Extractor", page_icon="🧾", layout="wide")
 
 # Streamlit re-runs this whole script on every click. We remember results here
-# so that clicking "Download" doesn't send the PDFs to Claude a second time.
+# so that clicking "Download" doesn't send the PDFs to the AI a second time.
 if "results" not in st.session_state:
-    st.session_state.results = {}  # file hash -> result dict
+    st.session_state.results = {}  # (provider, model, file hash) -> result dict
 
 
 # ---------------------------------------------------------------------------
-# Sidebar: API key
+# Sidebar: AI provider and API key
 # ---------------------------------------------------------------------------
 
 with st.sidebar:
     st.header("Settings")
-    env_key = os.getenv("ANTHROPIC_API_KEY", "").strip()
-    if env_key == "your-api-key-here":  # the placeholder from .env.example
+    provider = st.selectbox("AI provider", PROVIDERS, index=0)  # index 0 = Gemini (Free Tier)
+    model = model_name(provider)
+    st.caption(f"Model: `{model}`")
+
+    key_var, placeholder, key_source = KEY_SETTINGS[provider]
+    env_key = os.getenv(key_var, "").strip()
+    if env_key == placeholder:
         env_key = ""
     if env_key:
-        st.success("API key loaded from .env")
+        st.success(f"{key_var} loaded from .env")
         api_key = env_key
     else:
-        st.warning("No ANTHROPIC_API_KEY found in .env")
-        api_key = st.text_input("Paste your Anthropic API key", type="password").strip()
+        st.warning(f"No {key_var} found in .env")
+        api_key = st.text_input(f"Paste your {key_source} API key", type="password", key=f"key_{provider}").strip()
         st.caption("Tip: put it in a `.env` file so you don't have to paste it every time. See README.md.")
 
     st.divider()
@@ -58,21 +77,23 @@ with st.sidebar:
 
 st.title("🧾 Invoice & Receipt Extractor")
 st.write(
-    "Upload one or more PDF invoices or receipts. Claude will pull out the vendor, date, "
+    "Upload one or more PDF invoices or receipts. The AI will pull out the vendor, date, "
     "line items and total, check that the numbers add up, and give you a clean Excel file."
 )
 
 uploaded_files = st.file_uploader("Choose PDF files", type=["pdf"], accept_multiple_files=True)
 
 
-def file_hash(data: bytes) -> str:
-    return hashlib.sha256(data).hexdigest()
+def result_key(data: bytes) -> tuple[str, str, str]:
+    """Results are remembered per provider + model, so switching the dropdown
+    lets you run the same files through the other AI and compare."""
+    return (provider, model, hashlib.sha256(data).hexdigest())
 
 
-def process_file(client: anthropic.Anthropic, name: str, data: bytes) -> dict:
+def process_file(name: str, data: bytes) -> dict:
     """Extract one PDF and return a result dict (never raises)."""
     try:
-        invoice = extract_invoice(client, data)
+        invoice = extract_invoice(provider, api_key, data)
     except ExtractionError as e:
         return {"file": name, "error": str(e)}
     return {"file": name, "invoice": invoice, "check": check_totals(invoice)}
@@ -80,24 +101,23 @@ def process_file(client: anthropic.Anthropic, name: str, data: bytes) -> dict:
 
 if uploaded_files:
     files = [(f.name, f.getvalue()) for f in uploaded_files]
-    new_files = [(n, d) for n, d in files if file_hash(d) not in st.session_state.results]
+    new_files = [(n, d) for n, d in files if result_key(d) not in st.session_state.results]
 
     if new_files:
         if not api_key:
-            st.error("Add your Anthropic API key (in .env or the sidebar) to process files.")
+            st.error(f"Add your {key_source} API key ({key_var} in .env, or paste it in the sidebar) to process files.")
             st.stop()
 
-        if st.button(f"Extract data from {len(new_files)} new file(s)", type="primary"):
-            client = anthropic.Anthropic(api_key=api_key)
+        if st.button(f"Extract data from {len(new_files)} new file(s) with {provider}", type="primary"):
             progress = st.progress(0.0, text="Starting...")
             for i, (name, data) in enumerate(new_files, start=1):
                 progress.progress((i - 1) / len(new_files), text=f"Reading {name} ({i}/{len(new_files)})...")
-                st.session_state.results[file_hash(data)] = process_file(client, name, data)
+                st.session_state.results[result_key(data)] = process_file(name, data)
             progress.progress(1.0, text="Done!")
             st.rerun()  # redraw the page with the new results
 
     # Show results for the files currently uploaded, in upload order.
-    results = [st.session_state.results[file_hash(d)] for _, d in files if file_hash(d) in st.session_state.results]
+    results = [st.session_state.results[result_key(d)] for _, d in files if result_key(d) in st.session_state.results]
 
     if results:
         summary_rows: list[dict] = []
@@ -173,7 +193,7 @@ if uploaded_files:
                 else:
                     st.warning(chk.message)
                 if inv.notes:
-                    st.info(f"Notes from Claude: {inv.notes}")
+                    st.info(f"Notes from {provider}: {inv.notes}")
                 items = [i.model_dump() for i in inv.line_items]
                 if items:
                     st.dataframe(pd.DataFrame(items).style.format(precision=2, na_rep=""), hide_index=True)
